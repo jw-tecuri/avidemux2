@@ -1,4 +1,5 @@
 # Unofficial native Apple Silicon build of Avidemux.
+# For manual releases of a tested CI artifact, start with its bundled RELEASE_NOTES.md.
 #
 # On the default branch this workflow:
 # - builds on every push to master and uploads the package as an artifact
@@ -76,7 +77,7 @@ jobs:
           dmg=$(echo dist/*.dmg)
           bash .github/scripts/verify-macos-arm64-bundle.sh dist/Avidemux.app "${dmg}" | tee dist/verify.log
           shasum -a 256 dist/*.dmg dist/*.zip | sed 's| dist/| |' | tee dist/SHA256SUMS
-          python3 - dist/SHA256SUMS dist/macos-minos.txt dist/RELEASE_NOTES.md << 'PY'
+          python3 - dist/SHA256SUMS dist/macos-minos.txt dist/RELEASE_NOTES.md .github/macos-first-launch.md << 'PY'
           import os, sys
           sums = open(sys.argv[1], encoding="utf-8").read().strip()
           sums = sums.replace("dist/", "")
@@ -85,9 +86,10 @@ jobs:
               recorded = open(sys.argv[2], encoding="utf-8").read().strip()
               if recorded:
                   minos = recorded
+          first_launch = open(sys.argv[4], encoding="utf-8").read().strip()
           notes = """Unofficial native arm64 build of upstream Avidemux 2.8.2 from the jw-tecuri fork.
 
-          The app is ad-hoc signed and not notarized. The first time you open it, right-click the app and choose Open, or remove the quarantine attribute (`xattr -dr com.apple.quarantine Avidemux.app`).
+          %s
 
           Requires macOS %s or later.
 
@@ -102,6 +104,7 @@ jobs:
           Commit: %s
           Workflow: %s
           """ % (
+              first_launch,
               minos,
               sums,
               os.environ.get("GITHUB_SHA", ""),
@@ -119,6 +122,7 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS
             dist/verify.log
+            dist/RELEASE_NOTES.md
           if-no-files-found: error
           retention-days: 14
 
