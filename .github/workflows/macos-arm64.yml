@@ -30,6 +30,7 @@ on:
     paths:
       - ".github/workflows/macos-arm64.yml"
       - ".github/scripts/**"
+      - ".github/macos-first-launch.md"
       - "bootStrapMacOS_Monterey.arm64.sh"
       - "bootStrapMacOS_*.sh"
       - "avidemux/osxInstaller/**"
@@ -46,7 +47,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -59,6 +60,7 @@ jobs:
         with:
           submodules: false
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Restore ccache
         uses: actions/cache@v6
@@ -95,6 +97,8 @@ jobs:
 
           Verification: every Mach-O in the bundle is arm64, nothing links Homebrew or other non-bundled paths, and `codesign --verify --deep --strict` passes on the app before packaging and on the copy inside the disk image.
 
+          Functional tests on Apple Silicon: lossless copy trim, AV1 MP4 decoding, and HDR tone mapping.
+
           **SHA-256**
 
           ```
@@ -113,6 +117,17 @@ jobs:
           open(sys.argv[3], "w", encoding="utf-8").write(notes)
           PY
 
+      - name: Test copy trim, AV1 MP4, and HDR tone mapping
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null ||
+             ! ffmpeg -hide_banner -encoders 2>/dev/null | grep 'libsvtav1' >/dev/null; then
+            brew install ffmpeg
+          fi
+          archives=(dist/*.zip)
+          test "${#archives[@]}" = 1
+          bash .github/scripts/test-macos-arm64-media.sh "$PWD/${archives[0]}"
+
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
@@ -126,6 +141,56 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  publish:
+    name: Promote tested release assets
+    needs: build
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'tag') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+       startsWith(github.event.head_commit.message, 'Avidemux monthly upstream release'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download and verify the tested build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Avidemux-macos-arm64 --dir dist
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+      - name: Publish verified monthly update
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA")
+          subject=$(jq -r '.commit.message | split("\n")[0]' <<< "$commit")
+          test "$subject" = 'Avidemux monthly upstream release'
+          test "$(jq '.parents | length' <<< "$commit")" = 2
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$GITHUB_SHA"
+          cd dist
+          shopt -s nullglob
+          dmg=(Avidemux-*-macos-arm64.dmg)
+          zip=(Avidemux-*-macos-arm64.zip)
+          test "${#dmg[@]}" = 1
+          test "${#zip[@]}" = 1
+          version=${dmg[0]#Avidemux-}
+          version=${version%-macos-arm64.dmg}
+          test "${zip[0]}" = "Avidemux-$version-macos-arm64.zip"
+          [[ "$version" =~ ^[0-9]+([.][0-9]+)+$ ]]
+          date=$(jq -r '.commit.committer.date[0:10] | gsub("-"; "")' <<< "$commit")
+          [[ "$date" =~ ^[0-9]{8}$ ]]
+          tag="v$version-macos-arm64-$date-${GITHUB_SHA:0:8}"
+          parents=$(jq -r '.parents[0].sha' <<< "$commit")
+          printf '\n[Changes in this update](%s/%s/compare/%s...%s)\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$parents" "$GITHUB_SHA" >> RELEASE_NOTES.md
+          gh release create "$tag" "${dmg[0]}" "${zip[0]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Avidemux $version for macOS (Apple Silicon) · ${date:0:4}-${date:4:2}-${date:6:2}" \
+            --notes-file RELEASE_NOTES.md
       - name: Publish GitHub Release
         if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
         uses: softprops/action-gh-release@v2
@@ -134,6 +199,7 @@ jobs:
           name: ${{ contains(github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name, '-test') && format('Avidemux {0}', github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name) || 'Avidemux 2.8.2 for macOS (Apple Silicon)' }}
           prerelease: ${{ contains(github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name, '-test') }}
           make_latest: ${{ contains(github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name, '-test') && 'false' || 'true' }}
+          target_commitish: ${{ github.sha }}
           fail_on_unmatched_files: true
           body_path: dist/RELEASE_NOTES.md
           files: |
